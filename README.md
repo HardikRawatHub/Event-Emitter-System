@@ -1,227 +1,138 @@
-# ConfigManager
+# in-memory-cache
 
-A zero-dependency JSON configuration manager for Node.js with dot-notation access, environment variable interpolation, and schema validation.
+A lightweight, zero-dependency in-memory cache with TTL support, auto-expiration, and statistics — built for Node.js.
 
 ---
 
-## Features
+## Installation
 
-| Feature | Details |
+Just drop `cache.js` into your project and require it:
+
+```js
+const { Cache } = require('./cache');
+const cache = new Cache();
+```
+
+---
+
+## API
+
+### `set(key, value, [ttlSeconds])`
+Store any value under a key. Optionally set a TTL in seconds (omit or pass `0` for no expiry).
+```js
+cache.set('user:42', { name: 'Hardik' }, 300); // expires in 5 min
+cache.set('config', { debug: true });           // no expiry
+```
+
+### `get(key)`
+Retrieve a value. Returns `undefined` on miss or if the entry has expired.
+```js
+cache.get('user:42'); // → { name: 'Hardik' }
+cache.get('ghost');   // → undefined
+```
+
+### `has(key)`
+Check if a key exists and hasn't expired.
+```js
+cache.has('user:42'); // → true
+```
+
+### `del(key)`
+Delete a key. Returns `true` if it existed, `false` otherwise.
+```js
+cache.del('user:42'); // → true
+```
+
+### `clear()`
+Remove all entries.
+```js
+cache.clear();
+```
+
+### `ttl(key, ttlSeconds)`
+Update the TTL for an existing key. Pass `0` to remove the expiry (make it persist forever). Returns `false` if the key doesn't exist or has already expired.
+```js
+cache.ttl('user:42', 600); // extend to 10 min
+cache.ttl('user:42', 0);   // remove expiry
+```
+
+### `remainingTtl(key)`
+Get the seconds remaining before a key expires. Returns `null` if no TTL is set, `-1` if the key is missing or expired.
+```js
+cache.remainingTtl('user:42'); // → 287
+cache.remainingTtl('config');  // → null  (no TTL)
+cache.remainingTtl('ghost');   // → -1
+```
+
+### `stats()`
+Get cache statistics. Only counts live (non-expired) entries.
+```js
+cache.stats();
+// → { entries: 3, hits: 10, misses: 2, hitRate: 0.8333 }
+```
+
+### `resetStats()`
+Reset hit/miss counters without clearing the cache.
+
+### `destroy()`
+Stop the background sweep timer and clear all entries. Call this when you're done with the cache instance (e.g. in tests or on shutdown).
+
+---
+
+## TTL & Expiration
+
+Expiration is **lazy** — entries are evicted on the next `get`, `has`, or `stats` call. A background sweep also runs every **60 seconds** to clean up entries that were never accessed after expiring, preventing unbounded memory growth.
+
+---
+
+## Statistics
+
+| Field | Description |
 |---|---|
-| **Dot-notation API** | `config.get('database.host')`, `config.set('database.port', 3306)` |
-| **Default values** | `config.get('missing.key', 5432)` |
-| **Env interpolation** | `"${DB_HOST}"` → resolved from `process.env` at read-time |
-| **Deep merge** | Multiple `.load()` calls merge configs non-destructively |
-| **File watching** | `config.load(path, { watch: true })` reloads on change |
-| **Schema validation** | JSON-Schema-like rules: `type`, `required`, `properties`, `enum`, `pattern`, `minimum/maximum`, `minLength/maxLength`, `additionalProperties`, `items` |
+| `entries` | Number of live (non-expired) keys |
+| `hits` | Total successful `get` calls |
+| `misses` | Total failed `get` calls (absent or expired) |
+| `hitRate` | `hits / (hits + misses)`, between `0` and `1` |
 
 ---
 
-## Quick Start
+## Thread Safety
 
-```js
-const ConfigManager = require('./ConfigManager');
-
-const config = new ConfigManager();
-config.load('./config.json');
-
-// Get with optional default
-config.get('database.host');           // resolves ${DB_HOST}
-config.get('database.port', 5432);     // falls back to 5432
-
-// Set programmatically (creates intermediate keys)
-config.set('database.port', 3306);
-
-// Export the fully-interpolated config
-const obj = config.toObject();
-```
-
----
-
-## config.json example
-
-```json
-{
-  "database": {
-    "host": "${DB_HOST}",
-    "port": "${DB_PORT}",
-    "name": "myapp_${NODE_ENV}"
-  },
-  "server": {
-    "port": "${PORT}",
-    "cors": true
-  }
-}
-```
-
-Run your app with:
-
-```bash
-DB_HOST=localhost DB_PORT=5432 NODE_ENV=production PORT=3000 node app.js
-```
-
----
-
-## API Reference
-
-### `new ConfigManager(options?)`
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `interpolate` | `boolean` | `true` | Resolve `${VAR}` placeholders on `get()` / `toObject()` |
-
----
-
-### `config.load(filePath, opts?)`
-
-Load and deep-merge a JSON file.
-
-```js
-config.load('./config.json');
-config.load('./config.local.json', { watch: true });   // re-loads on change
-config.load('./defaults.json', { override: false });   // don't clobber existing keys
-```
-
-| Option | Type | Default | Description |
-|---|---|---|---|
-| `watch` | `boolean` | `false` | Reload config when the file changes |
-| `override` | `boolean` | `true` | Merged keys override existing ones |
-
-Throws if the file is missing or contains invalid JSON.
-
----
-
-### `config.get(keyPath, defaultValue?)`
-
-Retrieve a value using dot-notation. Returns `defaultValue` (or `undefined`) when the key is absent.
-
-```js
-config.get('server.port');          // number | string
-config.get('server.port', 8080);    // with fallback
-config.get('server');               // whole sub-object
-```
-
----
-
-### `config.set(keyPath, value)`
-
-Set a value using dot-notation. Creates intermediate objects as needed. Chainable.
-
-```js
-config.set('feature.flags.darkMode', true);
-```
-
----
-
-### `config.has(keyPath)`
-
-Returns `true` if the key exists (even if its value is `null`).
-
----
-
-### `config.delete(keyPath)`
-
-Removes a key. Returns `true` if the key existed.
-
----
-
-### `config.toObject()`
-
-Returns a plain, fully-interpolated copy of the entire config.
-
----
-
-### `config.validate(schema)`
-
-Validate the current config against a schema. Returns `{ valid: boolean, errors: string[] }`.
-
-```js
-const schema = {
-  type: 'object',
-  required: ['database', 'server'],
-  properties: {
-    database: {
-      type: 'object',
-      required: ['host', 'port'],
-      properties: {
-        host: { type: 'string' },
-        port: { type: 'string' },      // env vars are strings until parsed
-        name: { type: 'string', minLength: 3 }
-      }
-    },
-    server: {
-      type: 'object',
-      properties: {
-        port: { type: 'string' },
-        cors: { type: 'boolean' }
-      }
-    }
-  }
-};
-
-const { valid, errors } = config.validate(schema);
-if (!valid) {
-  console.error('Config is invalid:', errors);
-  process.exit(1);
-}
-```
-
-#### Supported schema keywords
-
-| Keyword | Applies to | Description |
-|---|---|---|
-| `type` | all | `"string"`, `"number"`, `"integer"`, `"boolean"`, `"null"`, `"array"`, `"object"` (or an array of types) |
-| `required` | object | Array of required property names |
-| `properties` | object | Per-property sub-schemas |
-| `additionalProperties` | object | `false` forbids keys not listed in `properties` |
-| `items` | array | Schema applied to every array element |
-| `minItems` / `maxItems` | array | Array length constraints |
-| `minimum` / `maximum` | number | Numeric range |
-| `minLength` / `maxLength` | string | String length |
-| `enum` | all | Value must be one of the listed values |
-| `pattern` | string | Value must match the RegExp string |
-
----
-
-### `config.unwatch()`
-
-Close all active file watchers.
-
----
-
-## Environment Variable Interpolation
-
-Any string value containing `${VAR_NAME}` is resolved from `process.env` when the value is read via `get()` or `toObject()`. If the variable is **not set**, the placeholder is left verbatim.
-
-```json
-{ "dsn": "postgres://${DB_USER}:${DB_PASS}@${DB_HOST}/${DB_NAME}" }
-```
-
-Multiple placeholders per string and nested structures (objects, arrays) are all supported.
-
-To disable interpolation globally, construct with `{ interpolate: false }`.
+JavaScript is single-threaded. All `Map` operations are atomic within the event loop, so no locking is required.
 
 ---
 
 ## Running Tests
 
 ```bash
-node config.test.js
+node cache.test.js
 ```
 
-No external dependencies required. All 37 tests run in under 100 ms.
+30 tests covering set/get, TTL expiry, `ttl()` extension, statistics accuracy, and edge cases.
 
 ---
 
-## File Structure
+## Example
 
-```
-config-manager/
-├── src/
-│   └── ConfigManager.js   # Main class
-├── test/
-│   └── config.test.js     # 37-test suite (no external deps)
-├── config.json            # Example config with env placeholders
-└── README.md
-```
+```js
+const { Cache } = require('./cache');
+const cache = new Cache();
 
+// Store values with different TTLs
+cache.set('session:abc', { userId: 1 }, 1800); // 30 min
+cache.set('rate:192.168.1.1', 5, 60);          // 1 min
+cache.set('flags', { betaEnabled: true });      // no expiry
+
+// Read
+cache.get('session:abc'); // → { userId: 1 }
+
+// Extend a TTL
+cache.ttl('session:abc', 3600); // bump to 1 hr
+
+// Check stats
+cache.stats();
+// → { entries: 3, hits: 1, misses: 0, hitRate: 1 }
+
+// Cleanup
+cache.destroy();
+```
