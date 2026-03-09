@@ -1,205 +1,227 @@
-# 🛡️ Data Validator
+# ConfigManager
 
-A lightweight, zero-dependency JavaScript validation library that validates objects against schemas. Supports `string`, `number`, `email`, `url`, and `date` types with custom error messages.
+A zero-dependency JSON configuration manager for Node.js with dot-notation access, environment variable interpolation, and schema validation.
 
 ---
 
-## 📦 Installation
+## Features
+
+| Feature | Details |
+|---|---|
+| **Dot-notation API** | `config.get('database.host')`, `config.set('database.port', 3306)` |
+| **Default values** | `config.get('missing.key', 5432)` |
+| **Env interpolation** | `"${DB_HOST}"` → resolved from `process.env` at read-time |
+| **Deep merge** | Multiple `.load()` calls merge configs non-destructively |
+| **File watching** | `config.load(path, { watch: true })` reloads on change |
+| **Schema validation** | JSON-Schema-like rules: `type`, `required`, `properties`, `enum`, `pattern`, `minimum/maximum`, `minLength/maxLength`, `additionalProperties`, `items` |
+
+---
+
+## Quick Start
+
+```js
+const ConfigManager = require('./ConfigManager');
+
+const config = new ConfigManager();
+config.load('./config.json');
+
+// Get with optional default
+config.get('database.host');           // resolves ${DB_HOST}
+config.get('database.port', 5432);     // falls back to 5432
+
+// Set programmatically (creates intermediate keys)
+config.set('database.port', 3306);
+
+// Export the fully-interpolated config
+const obj = config.toObject();
+```
+
+---
+
+## config.json example
+
+```json
+{
+  "database": {
+    "host": "${DB_HOST}",
+    "port": "${DB_PORT}",
+    "name": "myapp_${NODE_ENV}"
+  },
+  "server": {
+    "port": "${PORT}",
+    "cors": true
+  }
+}
+```
+
+Run your app with:
 
 ```bash
-# Clone the repo
-git clone https://github.com/HardikRawatHub/Data-Validator.git
-cd Data-Validator
-
-# No dependencies needed — just Node.js (v14+)
+DB_HOST=localhost DB_PORT=5432 NODE_ENV=production PORT=3000 node app.js
 ```
 
 ---
 
-## 🚀 Quick Start
+## API Reference
 
-```javascript
-const { validate } = require('./src/validator');
+### `new ConfigManager(options?)`
 
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `interpolate` | `boolean` | `true` | Resolve `${VAR}` placeholders on `get()` / `toObject()` |
+
+---
+
+### `config.load(filePath, opts?)`
+
+Load and deep-merge a JSON file.
+
+```js
+config.load('./config.json');
+config.load('./config.local.json', { watch: true });   // re-loads on change
+config.load('./defaults.json', { override: false });   // don't clobber existing keys
+```
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `watch` | `boolean` | `false` | Reload config when the file changes |
+| `override` | `boolean` | `true` | Merged keys override existing ones |
+
+Throws if the file is missing or contains invalid JSON.
+
+---
+
+### `config.get(keyPath, defaultValue?)`
+
+Retrieve a value using dot-notation. Returns `defaultValue` (or `undefined`) when the key is absent.
+
+```js
+config.get('server.port');          // number | string
+config.get('server.port', 8080);    // with fallback
+config.get('server');               // whole sub-object
+```
+
+---
+
+### `config.set(keyPath, value)`
+
+Set a value using dot-notation. Creates intermediate objects as needed. Chainable.
+
+```js
+config.set('feature.flags.darkMode', true);
+```
+
+---
+
+### `config.has(keyPath)`
+
+Returns `true` if the key exists (even if its value is `null`).
+
+---
+
+### `config.delete(keyPath)`
+
+Removes a key. Returns `true` if the key existed.
+
+---
+
+### `config.toObject()`
+
+Returns a plain, fully-interpolated copy of the entire config.
+
+---
+
+### `config.validate(schema)`
+
+Validate the current config against a schema. Returns `{ valid: boolean, errors: string[] }`.
+
+```js
 const schema = {
-  name:    { type: 'string', required: true, min: 2, max: 50 },
-  email:   { type: 'email',  required: true },
-  age:     { type: 'number', min: 18, max: 120 },
-  website: { type: 'url',    required: false },
-  dob:     { type: 'date',   required: false },
+  type: 'object',
+  required: ['database', 'server'],
+  properties: {
+    database: {
+      type: 'object',
+      required: ['host', 'port'],
+      properties: {
+        host: { type: 'string' },
+        port: { type: 'string' },      // env vars are strings until parsed
+        name: { type: 'string', minLength: 3 }
+      }
+    },
+    server: {
+      type: 'object',
+      properties: {
+        port: { type: 'string' },
+        cors: { type: 'boolean' }
+      }
+    }
+  }
 };
 
-const data = {
-  name:    'Hardik Rawat',
-  email:   'hardik@example.com',
-  age:     25,
-  website: 'https://hardik.dev',
-  dob:     '1999-08-14',
-};
-
-const result = validate(data, schema);
-console.log(result);
-// { valid: true, errors: [] }
+const { valid, errors } = config.validate(schema);
+if (!valid) {
+  console.error('Config is invalid:', errors);
+  process.exit(1);
+}
 ```
 
----
+#### Supported schema keywords
 
-## 📖 API
-
-### `validate(data, schema)`
-
-| Parameter | Type     | Description                    |
-|-----------|----------|--------------------------------|
-| `data`    | `Object` | The object to validate         |
-| `schema`  | `Object` | Schema definition (see below)  |
-
-**Returns:** `{ valid: boolean, errors: string[] }`
-
----
-
-## 🗂️ Schema Definition
-
-Each key in the schema maps to a field in `data`. Supported rule properties:
-
-| Rule       | Applies To        | Description                              |
-|------------|-------------------|------------------------------------------|
-| `type`     | all               | **Required.** One of `string`, `number`, `email`, `url`, `date` |
-| `required` | all               | `true` → field must be present & non-empty |
-| `min`      | string, number, date | Min length / min value / min date       |
-| `max`      | string, number, date | Max length / max value / max date       |
-| `integer`  | number            | Must be a whole number                   |
-| `pattern`  | string            | RegExp the value must match              |
-| `message`  | all               | Custom error message (overrides default) |
+| Keyword | Applies to | Description |
+|---|---|---|
+| `type` | all | `"string"`, `"number"`, `"integer"`, `"boolean"`, `"null"`, `"array"`, `"object"` (or an array of types) |
+| `required` | object | Array of required property names |
+| `properties` | object | Per-property sub-schemas |
+| `additionalProperties` | object | `false` forbids keys not listed in `properties` |
+| `items` | array | Schema applied to every array element |
+| `minItems` / `maxItems` | array | Array length constraints |
+| `minimum` / `maximum` | number | Numeric range |
+| `minLength` / `maxLength` | string | String length |
+| `enum` | all | Value must be one of the listed values |
+| `pattern` | string | Value must match the RegExp string |
 
 ---
 
-## 🔤 Type Reference
+### `config.unwatch()`
 
-### `string`
+Close all active file watchers.
 
-```javascript
-{ type: 'string', required: true, min: 2, max: 100 }
+---
+
+## Environment Variable Interpolation
+
+Any string value containing `${VAR_NAME}` is resolved from `process.env` when the value is read via `get()` or `toObject()`. If the variable is **not set**, the placeholder is left verbatim.
+
+```json
+{ "dsn": "postgres://${DB_USER}:${DB_PASS}@${DB_HOST}/${DB_NAME}" }
 ```
 
-- `min` — minimum character length  
-- `max` — maximum character length  
-- `pattern` — a RegExp the string must satisfy
+Multiple placeholders per string and nested structures (objects, arrays) are all supported.
+
+To disable interpolation globally, construct with `{ interpolate: false }`.
 
 ---
 
-### `number`
-
-```javascript
-{ type: 'number', min: 0, max: 999, integer: true }
-```
-
-- `min` — minimum numeric value  
-- `max` — maximum numeric value  
-- `integer` — if `true`, rejects floats
-
----
-
-### `email`
-
-```javascript
-{ type: 'email', required: true }
-```
-
-Validates the format `local@domain.tld`. Rejects missing `@`, missing TLD, spaces, etc.
-
----
-
-### `url`
-
-```javascript
-{ type: 'url', required: false }
-```
-
-Requires `http://` or `https://` protocol. Rejects bare domains (`example.com`) or other protocols (`ftp://`).
-
----
-
-### `date`
-
-```javascript
-{ type: 'date', min: '2000-01-01', max: '2025-12-31' }
-```
-
-Accepts ISO 8601 strings (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SSZ`) or native `Date` objects.
-
-- `min` — earliest allowed date (ISO string)  
-- `max` — latest allowed date (ISO string)
-
----
-
-## 💬 Custom Error Messages
-
-Override any field's error with `message`:
-
-```javascript
-const schema = {
-  age: { type: 'number', min: 18, message: 'You must be 18 or older to register.' }
-};
-
-validate({ age: 16 }, schema);
-// { valid: false, errors: ['You must be 18 or older to register.'] }
-```
-
----
-
-## 🧪 Running Tests
+## Running Tests
 
 ```bash
-npm test
-# or
-node tests/validator.test.js
+node config.test.js
 ```
 
-Expected output:
-
-```
-📝  STRING TESTS
-  ✅  valid string within min/max
-  ...
-
-🔢  NUMBER TESTS
-  ✅  valid number within range
-  ...
-
-📧  EMAIL TESTS
-  ...
-
-🌐  URL TESTS
-  ...
-
-📅  DATE TESTS
-  ...
-
-🧩  MIXED / INTEGRATION TESTS
-  ...
-
-──────────────────────────────────────────────────
-Results: 57/57 tests passed
-
-🎉  All tests passed!
-```
+No external dependencies required. All 37 tests run in under 100 ms.
 
 ---
 
-## 📁 Project Structure
+## File Structure
 
 ```
-data-validator/
+config-manager/
 ├── src/
-│   └── validator.js      # Core validation library
-├── tests/
-│   └── validator.test.js # 57 test cases (10+ per type)
-├── package.json
+│   └── ConfigManager.js   # Main class
+├── test/
+│   └── config.test.js     # 37-test suite (no external deps)
+├── config.json            # Example config with env placeholders
 └── README.md
 ```
 
----
-
-## 📄 License
-
-MIT
