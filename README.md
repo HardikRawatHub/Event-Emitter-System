@@ -1,138 +1,230 @@
-# in-memory-cache
+# logcraft
 
-A lightweight, zero-dependency in-memory cache with TTL support, auto-expiration, and statistics — built for Node.js.
+A lightweight, zero-dependency Node.js logging library with multiple log levels, pluggable transports, and flexible output formatting.
 
 ---
 
 ## Installation
 
-Just drop `cache.js` into your project and require it:
+No npm package needed — copy `logger.js` into your project and require it directly.
 
 ```js
-const { Cache } = require('./cache');
-const cache = new Cache();
+const { createLogger, ConsoleTransport, FileTransport, MemoryTransport } = require('./logger');
 ```
 
 ---
 
-## API
+## Quick Start
 
-### `set(key, value, [ttlSeconds])`
-Store any value under a key. Optionally set a TTL in seconds (omit or pass `0` for no expiry).
 ```js
-cache.set('user:42', { name: 'Hardik' }, 300); // expires in 5 min
-cache.set('config', { debug: true });           // no expiry
+const { createLogger, ConsoleTransport } = require('./logger');
+
+const logger = createLogger({ name: 'myapp' });
+
+logger.setLevel('INFO');
+
+logger.info('User logged in', { userId: 123 });
+logger.error('Database error', { error: err.message, code: err.code });
+logger.debug('Query', { sql: 'SELECT *' }); // filtered out — below INFO
 ```
-
-### `get(key)`
-Retrieve a value. Returns `undefined` on miss or if the entry has expired.
-```js
-cache.get('user:42'); // → { name: 'Hardik' }
-cache.get('ghost');   // → undefined
-```
-
-### `has(key)`
-Check if a key exists and hasn't expired.
-```js
-cache.has('user:42'); // → true
-```
-
-### `del(key)`
-Delete a key. Returns `true` if it existed, `false` otherwise.
-```js
-cache.del('user:42'); // → true
-```
-
-### `clear()`
-Remove all entries.
-```js
-cache.clear();
-```
-
-### `ttl(key, ttlSeconds)`
-Update the TTL for an existing key. Pass `0` to remove the expiry (make it persist forever). Returns `false` if the key doesn't exist or has already expired.
-```js
-cache.ttl('user:42', 600); // extend to 10 min
-cache.ttl('user:42', 0);   // remove expiry
-```
-
-### `remainingTtl(key)`
-Get the seconds remaining before a key expires. Returns `null` if no TTL is set, `-1` if the key is missing or expired.
-```js
-cache.remainingTtl('user:42'); // → 287
-cache.remainingTtl('config');  // → null  (no TTL)
-cache.remainingTtl('ghost');   // → -1
-```
-
-### `stats()`
-Get cache statistics. Only counts live (non-expired) entries.
-```js
-cache.stats();
-// → { entries: 3, hits: 10, misses: 2, hitRate: 0.8333 }
-```
-
-### `resetStats()`
-Reset hit/miss counters without clearing the cache.
-
-### `destroy()`
-Stop the background sweep timer and clear all entries. Call this when you're done with the cache instance (e.g. in tests or on shutdown).
 
 ---
 
-## TTL & Expiration
+## Log Levels
 
-Expiration is **lazy** — entries are evicted on the next `get`, `has`, or `stats` call. A background sweep also runs every **60 seconds** to clean up entries that were never accessed after expiring, preventing unbounded memory growth.
+Levels are ordered by severity. When a minimum level is set, anything below it is silently dropped.
+
+| Level   | Value | Use for |
+|---------|-------|---------|
+| `DEBUG` | 0     | Verbose internals, queries, traces |
+| `INFO`  | 1     | Normal application events |
+| `WARN`  | 2     | Recoverable issues, degraded state |
+| `ERROR` | 3     | Failures that need attention |
+
+```js
+logger.setLevel('WARN'); // only WARN and ERROR will be written
+logger.debug('this is dropped');
+logger.warn('this gets through');
+```
+
+`setLevel()` returns the logger instance so it can be chained.
 
 ---
 
-## Statistics
+## Logger Options
 
-| Field | Description |
-|---|---|
-| `entries` | Number of live (non-expired) keys |
-| `hits` | Total successful `get` calls |
-| `misses` | Total failed `get` calls (absent or expired) |
-| `hitRate` | `hits / (hits + misses)`, between `0` and `1` |
+```js
+const logger = createLogger({
+  name: 'api',            // appears in every log entry
+  level: 'DEBUG',         // minimum level (default: 'DEBUG')
+  transports: [...],      // array of transport instances
+});
+```
 
 ---
 
-## Thread Safety
+## Transports
 
-JavaScript is single-threaded. All `Map` operations are atomic within the event loop, so no locking is required.
+### ConsoleTransport
+
+Writes to `console.log` (DEBUG/INFO) and `console.error`/`console.warn` (ERROR/WARN).
+
+```js
+const { ConsoleTransport } = require('./logger');
+
+// pretty-printed with ANSI colors (default)
+new ConsoleTransport({ format: 'pretty' });
+
+// newline-delimited JSON
+new ConsoleTransport({ format: 'json' });
+```
+
+### FileTransport
+
+Appends log lines to a file with optional size-based rotation.
+
+```js
+const { FileTransport } = require('./logger');
+
+new FileTransport({
+  filename: 'logs/app.log',   // default: 'app.log'
+  format: 'json',             // 'json' | 'pretty' (default: 'json')
+  maxSize: 10 * 1024 * 1024,  // rotate at 10MB (default)
+  maxFiles: 5,                // keep up to 5 rotated files (default)
+});
+```
+
+Rotated files are named `app.log.1`, `app.log.2`, etc. The oldest file beyond `maxFiles` is deleted automatically.
+
+### MemoryTransport
+
+Stores entries in an in-memory ring buffer. Primarily useful for testing and for building query interfaces.
+
+```js
+const { MemoryTransport } = require('./logger');
+
+const mem = new MemoryTransport({ maxEntries: 500 }); // default: 1000
+
+// retrieve all entries
+mem.getEntries();
+
+// filter by level
+mem.getEntries({ level: 'ERROR' });
+
+// filter by time
+mem.getEntries({ since: '2024-01-01T00:00:00Z' });
+
+// clear the buffer
+mem.clear();
+```
+
+### Multiple Transports
+
+Pass any number of transports — every log entry is written to all of them. A failure in one transport does not prevent others from receiving the entry.
+
+```js
+const logger = createLogger({
+  transports: [
+    new ConsoleTransport({ format: 'pretty' }),
+    new FileTransport({ filename: 'logs/app.log' }),
+  ],
+});
+
+// add / remove transports at runtime
+logger.addTransport(new MemoryTransport());
+logger.removeTransport(someTransport);
+```
+
+---
+
+## Child Loggers
+
+`child()` creates a new logger that inherits level and transports but carries extra context merged into every entry's metadata. The parent is not mutated.
+
+```js
+const requestLogger = logger.child({ requestId: 'abc-123', userId: 42 });
+
+requestLogger.info('Request received', { method: 'GET', path: '/api/users' });
+// metadata: { requestId: 'abc-123', userId: 42, method: 'GET', path: '/api/users' }
+```
+
+---
+
+## Output Formats
+
+### Pretty (default)
+
+Human-readable, ANSI-colored output for terminals:
+
+```
+2024-01-15T10:23:41.042Z INFO  User logged in
+  {
+    "userId": 123
+  }
+```
+
+### JSON
+
+Newline-delimited JSON for log aggregators (Datadog, Loki, CloudWatch, etc.):
+
+```json
+{"timestamp":"2024-01-15T10:23:41.042Z","level":"INFO","logger":"api","message":"User logged in","metadata":{"userId":123}}
+```
+
+---
+
+## Entry Schema
+
+Every log entry has the following shape:
+
+```ts
+{
+  timestamp: string;   // ISO 8601
+  level:     string;   // 'DEBUG' | 'INFO' | 'WARN' | 'ERROR'
+  logger:    string;   // logger name
+  message:   string;
+  metadata:  object;   // merged child context + call-site metadata
+}
+```
+
+---
+
+## Notes
+
+**Serializing Error objects** — native `Error` instances are not enumerable, so `JSON.stringify({ error: err })` produces `{}`. Pass the fields you need explicitly:
+
+```js
+logger.error('Database error', {
+  message: err.message,
+  code: err.code,
+  stack: err.stack,
+});
+```
+
+**Synchronous I/O** — `FileTransport` uses `fs.appendFileSync`. This is fine for most applications but will block the event loop on very high write volumes. For high-throughput production use, buffer writes or use a dedicated log shipper.
 
 ---
 
 ## Running Tests
 
+Requires Node.js 18+ (uses the built-in test runner).
+
 ```bash
-node cache.test.js
+node --test logger.test.js
 ```
 
-30 tests covering set/get, TTL expiry, `ttl()` extension, statistics accuracy, and edge cases.
+Expected output: **16 tests, 0 failures** across 5 suites covering level filtering, entry structure, child loggers, multi-transport fanout, transport isolation, and file rotation.
 
 ---
 
-## Example
+## File Structure
 
-```js
-const { Cache } = require('./cache');
-const cache = new Cache();
-
-// Store values with different TTLs
-cache.set('session:abc', { userId: 1 }, 1800); // 30 min
-cache.set('rate:192.168.1.1', 5, 60);          // 1 min
-cache.set('flags', { betaEnabled: true });      // no expiry
-
-// Read
-cache.get('session:abc'); // → { userId: 1 }
-
-// Extend a TTL
-cache.ttl('session:abc', 3600); // bump to 1 hr
-
-// Check stats
-cache.stats();
-// → { entries: 3, hits: 1, misses: 0, hitRate: 1 }
-
-// Cleanup
-cache.destroy();
+```
+logger/
+├── src/
+│   └── logger.js          # Logger class + all transports
+├── tests/
+│   └── logger.test.js     # 16-test suite
+└── demo/
+    └── LoggerDemo.jsx     # Interactive React playground
 ```
