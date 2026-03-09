@@ -1,230 +1,249 @@
-# logcraft
+# EventEmitter
 
-A lightweight, zero-dependency Node.js logging library with multiple log levels, pluggable transports, and flexible output formatting.
+A zero-dependency, production-grade publish-subscribe event system for Node.js.
+
+Supports **wildcards**, **one-time listeners**, **async handlers** (sequential and parallel), and robust **error handling**.
+
+---
+
+## Features
+
+| Feature | Details |
+|---|---|
+| `on` / `once` / `off` | Standard listener management |
+| Wildcard patterns | `user.*` (single segment) and `user.**` (multi-segment) |
+| Async handlers | Awaited sequentially with `emit`, concurrently with `emitParallel` |
+| Error handling | Errors route to the `'error'` event; optionally re-throw |
+| `waitFor` | Promise-based — await the next emission of an event |
+| Max-listener warning | Configurable threshold to catch memory leaks |
+| Fluent / chainable API | `ee.on(...).once(...).off(...)` |
 
 ---
 
 ## Installation
 
-No npm package needed — copy `logger.js` into your project and require it directly.
+Copy `src/EventEmitter.mjs` into your project. No dependencies required.
 
-```js
-const { createLogger, ConsoleTransport, FileTransport, MemoryTransport } = require('./logger');
+```bash
+cp src/EventEmitter.mjs ./your-project/
 ```
 
 ---
 
-## Quick Start
+## Quick start
 
 ```js
-const { createLogger, ConsoleTransport } = require('./logger');
+import { EventEmitter } from './EventEmitter.mjs';
 
-const logger = createLogger({ name: 'myapp' });
+const ee = new EventEmitter();
 
-logger.setLevel('INFO');
-
-logger.info('User logged in', { userId: 123 });
-logger.error('Database error', { error: err.message, code: err.code });
-logger.debug('Query', { sql: 'SELECT *' }); // filtered out — below INFO
-```
-
----
-
-## Log Levels
-
-Levels are ordered by severity. When a minimum level is set, anything below it is silently dropped.
-
-| Level   | Value | Use for |
-|---------|-------|---------|
-| `DEBUG` | 0     | Verbose internals, queries, traces |
-| `INFO`  | 1     | Normal application events |
-| `WARN`  | 2     | Recoverable issues, degraded state |
-| `ERROR` | 3     | Failures that need attention |
-
-```js
-logger.setLevel('WARN'); // only WARN and ERROR will be written
-logger.debug('this is dropped');
-logger.warn('this gets through');
-```
-
-`setLevel()` returns the logger instance so it can be chained.
-
----
-
-## Logger Options
-
-```js
-const logger = createLogger({
-  name: 'api',            // appears in every log entry
-  level: 'DEBUG',         // minimum level (default: 'DEBUG')
-  transports: [...],      // array of transport instances
-});
-```
-
----
-
-## Transports
-
-### ConsoleTransport
-
-Writes to `console.log` (DEBUG/INFO) and `console.error`/`console.warn` (ERROR/WARN).
-
-```js
-const { ConsoleTransport } = require('./logger');
-
-// pretty-printed with ANSI colors (default)
-new ConsoleTransport({ format: 'pretty' });
-
-// newline-delimited JSON
-new ConsoleTransport({ format: 'json' });
-```
-
-### FileTransport
-
-Appends log lines to a file with optional size-based rotation.
-
-```js
-const { FileTransport } = require('./logger');
-
-new FileTransport({
-  filename: 'logs/app.log',   // default: 'app.log'
-  format: 'json',             // 'json' | 'pretty' (default: 'json')
-  maxSize: 10 * 1024 * 1024,  // rotate at 10MB (default)
-  maxFiles: 5,                // keep up to 5 rotated files (default)
-});
-```
-
-Rotated files are named `app.log.1`, `app.log.2`, etc. The oldest file beyond `maxFiles` is deleted automatically.
-
-### MemoryTransport
-
-Stores entries in an in-memory ring buffer. Primarily useful for testing and for building query interfaces.
-
-```js
-const { MemoryTransport } = require('./logger');
-
-const mem = new MemoryTransport({ maxEntries: 500 }); // default: 1000
-
-// retrieve all entries
-mem.getEntries();
-
-// filter by level
-mem.getEntries({ level: 'ERROR' });
-
-// filter by time
-mem.getEntries({ since: '2024-01-01T00:00:00Z' });
-
-// clear the buffer
-mem.clear();
-```
-
-### Multiple Transports
-
-Pass any number of transports — every log entry is written to all of them. A failure in one transport does not prevent others from receiving the entry.
-
-```js
-const logger = createLogger({
-  transports: [
-    new ConsoleTransport({ format: 'pretty' }),
-    new FileTransport({ filename: 'logs/app.log' }),
-  ],
+// Register a persistent listener
+ee.on('user.created', (user) => {
+  console.log('New user:', user.name);
 });
 
-// add / remove transports at runtime
-logger.addTransport(new MemoryTransport());
-logger.removeTransport(someTransport);
+// Register a one-time listener
+ee.once('user.created', (user) => {
+  console.log('First user ever:', user.name);  // fires only once
+});
+
+// Emit — async, all handlers are awaited
+await ee.emit('user.created', { name: 'Hardik', id: 1 });
+
+// Remove a specific listener
+const handler = (data) => console.log(data);
+ee.on('ping', handler);
+ee.off('ping', handler);
 ```
 
 ---
 
-## Child Loggers
+## API
 
-`child()` creates a new logger that inherits level and transports but carries extra context merged into every entry's metadata. The parent is not mutated.
+### `new EventEmitter(options?)`
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `maxListeners` | `number` | `10` | Warn when this many listeners are added to one event. Set `0` to disable. |
+| `throwOnHandlerError` | `boolean` | `false` | Re-throw errors from handlers instead of routing them to `'error'`. |
+
+---
+
+### `ee.on(eventName, handler) → this`
+
+Register a persistent listener. `eventName` may be an exact name **or** a wildcard pattern.
 
 ```js
-const requestLogger = logger.child({ requestId: 'abc-123', userId: 42 });
-
-requestLogger.info('Request received', { method: 'GET', path: '/api/users' });
-// metadata: { requestId: 'abc-123', userId: 42, method: 'GET', path: '/api/users' }
+ee.on('order.shipped', (order) => sendEmail(order));
+ee.on('order.*', (order) => logEvent(order));  // wildcard
 ```
 
 ---
 
-## Output Formats
+### `ee.once(eventName, handler) → this`
 
-### Pretty (default)
+Register a listener that fires exactly once, then removes itself.
 
-Human-readable, ANSI-colored output for terminals:
-
-```
-2024-01-15T10:23:41.042Z INFO  User logged in
-  {
-    "userId": 123
-  }
-```
-
-### JSON
-
-Newline-delimited JSON for log aggregators (Datadog, Loki, CloudWatch, etc.):
-
-```json
-{"timestamp":"2024-01-15T10:23:41.042Z","level":"INFO","logger":"api","message":"User logged in","metadata":{"userId":123}}
+```js
+ee.once('db.ready', () => runMigrations());
 ```
 
 ---
 
-## Entry Schema
+### `ee.off(eventName, handler?) → this`
 
-Every log entry has the following shape:
+Remove a specific listener. Omit `handler` to remove **all** listeners for that event.
 
-```ts
-{
-  timestamp: string;   // ISO 8601
-  level:     string;   // 'DEBUG' | 'INFO' | 'WARN' | 'ERROR'
-  logger:    string;   // logger name
-  message:   string;
-  metadata:  object;   // merged child context + call-site metadata
+```js
+ee.off('ping', myHandler);  // remove one
+ee.off('ping');             // remove all
+```
+
+---
+
+### `await ee.emit(eventName, ...args) → Promise<boolean>`
+
+Emit an event. All matching handlers are called **sequentially** (each `await`ed before the next).
+
+- `eventName` may be an exact name **or** a wildcard pattern.
+- Returns `true` if at least one listener was invoked.
+
+```js
+await ee.emit('user.created', { id: 42 });
+await ee.emit('user.*', payload);   // wildcard emit
+```
+
+---
+
+### `await ee.emitParallel(eventName, ...args) → Promise<boolean>`
+
+Same as `emit` but all handlers fire **concurrently** (`Promise.all`).
+
+```js
+await ee.emitParallel('log.flush', buffer);
+```
+
+---
+
+### `ee.waitFor(eventName) → Promise<args[]>`
+
+Returns a Promise that resolves with the arguments of the **next** emission. Useful for async coordination.
+
+```js
+const [user] = await ee.waitFor('user.created');
+console.log(user.name);
+```
+
+---
+
+### `ee.listenerCount(eventName) → number`
+
+```js
+ee.listenerCount('ping'); // 2
+```
+
+### `ee.listeners(eventName) → Function[]`
+
+Returns a copy of all listener functions for an event.
+
+### `ee.eventNames() → string[]`
+
+Returns all event names with registered listeners.
+
+### `ee.removeAllListeners(eventName?) → this`
+
+Remove listeners for one event, or all events if `eventName` is omitted.
+
+### `ee.setMaxListeners(n) → this`
+
+Update the max-listeners warning threshold. Pass `0` to disable.
+
+---
+
+## Wildcard Patterns
+
+Wildcards work both when **registering** (`on`/`once`) and when **emitting**.
+
+| Pattern | Matches | Does NOT match |
+|---|---|---|
+| `user.*` | `user.created`, `user.deleted` | `user.role.assigned` |
+| `user.**` | `user.created`, `user.role.assigned` | `order.created` |
+| `**` | Everything | — |
+
+```js
+// Register with wildcard — catches any user event
+ee.on('user.*', (data) => auditLog(data));
+
+// Emit with wildcard — fires all user.* listeners
+await ee.emit('user.*', payload);
+```
+
+---
+
+## Error Handling
+
+By default, errors thrown inside handlers are caught and re-emitted on the special `'error'` event:
+
+```js
+ee.on('error', (err, sourceEvent) => {
+  console.error(`Error in handler for "${sourceEvent}":`, err.message);
+});
+
+ee.on('boom', () => { throw new Error('oops'); });
+await ee.emit('boom'); // → triggers 'error' handler
+```
+
+To re-throw instead:
+
+```js
+const ee = new EventEmitter({ throwOnHandlerError: true });
+
+try {
+  await ee.emit('boom');
+} catch (err) {
+  console.error(err.message);
 }
 ```
 
 ---
 
-## Notes
-
-**Serializing Error objects** — native `Error` instances are not enumerable, so `JSON.stringify({ error: err })` produces `{}`. Pass the fields you need explicitly:
-
-```js
-logger.error('Database error', {
-  message: err.message,
-  code: err.code,
-  stack: err.stack,
-});
-```
-
-**Synchronous I/O** — `FileTransport` uses `fs.appendFileSync`. This is fine for most applications but will block the event loop on very high write volumes. For high-throughput production use, buffer writes or use a dedicated log shipper.
-
----
-
 ## Running Tests
 
-Requires Node.js 18+ (uses the built-in test runner).
-
 ```bash
-node --test logger.test.js
+node tests.mjs
 ```
 
-Expected output: **16 tests, 0 failures** across 5 suites covering level filtering, entry structure, child loggers, multi-transport fanout, transport isolation, and file rotation.
+Expected output:
+
+```
+── Utility: patternToRegex / isWildcard ──
+  ✓  isWildcard returns false for exact names
+  ...
+
+══════════════════════════════════════════════════
+  Passed: 43   Failed: 0   Total: 43
+══════════════════════════════════════════════════
+
+  All tests passed! 🎉
+```
 
 ---
 
 ## File Structure
 
 ```
-logger/
+event-emitter/
 ├── src/
-│   └── logger.js          # Logger class + all transports
-├── tests/
-│   └── logger.test.js     # 16-test suite
-└── demo/
-    └── LoggerDemo.jsx     # Interactive React playground
+│   └── EventEmitter.mjs   # Core implementation
+├── tests.mjs              # Test suite (43 tests, no external deps)
+└── README.md
 ```
+
+---
+
+## Design Notes
+
+- **Listener storage** uses `Map<eventName, Set<descriptor>>`. Each descriptor is `{ fn, once }`, so the same function can be registered multiple times and be independently removed.
+- **Snapshot-before-iterate**: When emitting, the listener set is snapshotted so that handlers added or removed during emission don't affect the current cycle.
+- **`once` removal** happens *before* invocation to prevent duplicate removal in recursive emit scenarios.
+- **Wildcard matching** is bidirectional: a wildcard **listener** fires on exact emits that match its pattern, and a wildcard **emit** fires on all exact listeners whose names match the pattern.
